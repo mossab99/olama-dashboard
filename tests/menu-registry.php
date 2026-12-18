@@ -26,6 +26,7 @@ foreach ($emis['submenus'] as $action) {
     check($action['capability'] === 'olama_users_ministry_view', 'EMIS must retain its Ministry capability.');
 }
 $menu = [
+    ['Staff', 'olama_access_followup', 'olama-employees'],
     ['Oracle', 'olama_access_oracle_sync', 'olama-oracle-sync', '', '', '', 'dashicons-update-alt'],
     ['Gateway', 'manage_options', 'olama-student-gateway', '', '', '', 'dashicons-welcome-learn-more'],
     ['School', 'olama_view_dashboard', 'olama-school', '', '', '', 'dashicons-welcome-learn-more'],
@@ -51,6 +52,10 @@ check($hub->get_action_by_id('oracle.settings') === null, 'Remove actions for pa
 check($hub->get_action_by_id('school.academic.calendar')['capability'] === 'olama_manage_academic_calendar', 'Preserve stricter tab permissions.');
 check($hub->get_action_by_id('school.academic')['capability'] === 'olama_access_academic_mgmt', 'Read containers must not broaden Hub access.');
 check($hub->get_action_by_id('tools.monitor') !== null, 'Keep registered hidden pages.');
+check($hub->get_action_by_id('oracle.manual')['label'] === 'Synchronization', 'Use the live submenu label.');
+check(array_column($cards['olama-oracle-sync']['submenus'],'label') === ['Overview','Synchronization','New Action'], 'Respect registered order.');
+check($cards['olama-employees']['submenus'][0]['id'] === 'school.follow_up', 'Move existing pins with their destination.');
+check(!in_array('school.follow_up',array_column($cards['olama-school']['submenus'],'id'),true),'Avoid duplicate staff shortcut.');
 $administrator = false;
 $hub->capture_plugin_menus();
 check(!empty($options['olama_dashboard_menu_snapshot']['parents']), 'Staff menus must not replace the complete snapshot.');

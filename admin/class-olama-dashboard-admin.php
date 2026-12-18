@@ -12,15 +12,18 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Olama_Dashboard_Admin {
 
+    private $request_menu;
+
     public function __construct( $register_hooks = true ) {
         if ( ! $register_hooks ) {
             return;
         }
         // Priority 99 on admin_menu: all sibling plugin menus are registered at 10.
         add_action( 'admin_menu',             [ $this, 'register_menu'    ], 99  );
-        add_action( 'admin_menu',             [ $this, 'capture_plugin_menus' ], 998 );
-        // Priority 999: runs after all plugins register their menus, so we can remove selectively.
-        add_action( 'admin_menu',             [ $this, 'simplify_sidebar' ], 999 );
+        add_action( 'admin_menu',             [ $this, 'capture_plugin_menus' ], PHP_INT_MAX - 1 );
+        add_filter( 'olama_dashboard_permits_page', [ $this, 'permits_page' ], 10, 2 );
+        // Capture late registrations before changing the staff sidebar.
+        add_action( 'admin_menu',             [ $this, 'simplify_sidebar' ], PHP_INT_MAX );
         add_action( 'admin_enqueue_scripts',  [ $this, 'enqueue_assets'   ] );
         add_action( 'admin_init',             [ $this, 'maybe_redirect'   ] );
         add_action( 'admin_init',             [ $this, 'maybe_refresh_pending_registry' ], 100 );
@@ -806,9 +809,6 @@ class Olama_Dashboard_Admin {
      * where WordPress does not execute admin_menu.
      */
     public function capture_plugin_menus() {
-        if ( ! current_user_can( 'manage_options' ) ) {
-            return;
-        }
         global $menu, $submenu, $_registered_pages;
         $snapshot = [ 'parents' => [], 'pages' => [], 'plugins' => get_option( 'active_plugins', [] ) ];
         foreach ( (array) $menu as $item ) {
@@ -828,12 +828,38 @@ class Olama_Dashboard_Admin {
             }
         }
         $snapshot['pages'] = array_keys( (array) $_registered_pages );
-        update_option( 'olama_dashboard_menu_snapshot', $snapshot, false );
+        $this->request_menu = $snapshot;
+        if ( current_user_can( 'manage_options' ) ) {
+            update_option( 'olama_dashboard_menu_snapshot', $snapshot, false );
+        }
+    }
+
+    // Authorize only destinations from this user's actual menu and Hub registry.
+    public function permits_page( $allowed, $page ) {
+        if ( ! $this->request_menu || ! olama_dashboard_can_access() ) return false;
+        $generic = false;
+        foreach ( $this->build_registry() as $card ) {
+            if ( empty( $card['active'] ) ) continue;
+            $links = $card['submenus'];
+            $links[] = [ 'url' => $card['primary_url'], 'capability' => $card['capability'] ];
+            foreach ( $links as $link ) {
+                if ( ! str_starts_with( $link['url'], admin_url( 'admin.php?' ) ) ) continue;
+                parse_str( (string) wp_parse_url( $link['url'], PHP_URL_QUERY ), $args );
+                if ( ( $args['page'] ?? '' ) !== $page ) continue;
+                foreach ( $args as $key => $value ) {
+                    if ( $key !== 'page' && ( $_GET[ $key ] ?? null ) !== $value ) continue 2;
+                }
+                // An explicit tab takes precedence over its container.
+                if ( count( $args ) > 1 ) return current_user_can( $link['capability'] );
+                $generic = $generic || current_user_can( $link['capability'] );
+            }
+        }
+        return $generic;
     }
 
     private function sync_plugin_menus( $cards ) {
-        $snapshot = get_option( 'olama_dashboard_menu_snapshot', [] );
-        if ( empty( $snapshot['parents'] ) || ( $snapshot['plugins'] ?? [] ) !== get_option( 'active_plugins', [] ) ) {
+        $snapshot = $this->request_menu ?? get_option( 'olama_dashboard_menu_snapshot', [] );
+        if ( ! isset( $snapshot['parents'] ) || ( $snapshot['plugins'] ?? [] ) !== get_option( 'active_plugins', [] ) ) {
             return $cards;
         }
         $parents = $snapshot['parents'];
@@ -842,13 +868,30 @@ class Olama_Dashboard_Admin {
             $all_items[ $slug ] = $item;
             $all_items = array_replace( $all_items, $item['submenus'] );
         }
+        // Carry pins and stricter grants with pages moved to another plugin.
+        $owners = $aliases = [];
+        foreach ( $parents as $slug => $item ) {
+            $owners[ $slug ] = $slug;
+            foreach ( $item['submenus'] as $page => $sub ) $owners[ $page ] = $slug;
+        }
+        foreach ( $cards as $original ) {
+            foreach ( $original['submenus'] as $link ) {
+                parse_str( (string) wp_parse_url( $link['url'], PHP_URL_QUERY ), $args );
+                if ( count( $args ) === 1 && isset( $args['page'] ) ) $aliases[ $args['page'] ] = $link;
+            }
+        }
         $represented = [];
         foreach ( $cards as &$card ) {
-            if ( empty( $card['active'] ) ) {
-                continue;
-            }
             parse_str( (string) wp_parse_url( $card['primary_url'], PHP_URL_QUERY ), $query );
             $parent = $query['page'] ?? $card['id'];
+            if ( isset( $parents[ $parent ] ) ) {
+                $card['active'] = true;
+                $card['label'] = $parents[ $parent ]['label'];
+                if ( $parents[ $parent ]['capability'] !== 'read' ) {
+                    $card['capability'] = $parents[ $parent ]['capability'];
+                }
+            }
+            if ( empty( $card['active'] ) ) continue;
             $represented[ $parent ] = true;
             $items = $parents[ $parent ]['submenus'] ?? [];
             $actions = [];
@@ -856,8 +899,12 @@ class Olama_Dashboard_Admin {
             foreach ( $card['submenus'] as $action ) {
                 parse_str( (string) wp_parse_url( $action['url'], PHP_URL_QUERY ), $args );
                 $page = $args['page'] ?? '';
+                if ( isset( $owners[ $page ] ) && $owners[ $page ] !== $parent ) continue;
                 if ( $page && ! isset( $all_items[ $page ] ) && ! in_array( get_plugin_page_hookname( $page, $parent ), $snapshot['pages'], true ) && ! in_array( get_plugin_page_hookname( $page, null ), $snapshot['pages'], true ) ) {
                     continue;
+                }
+                if ( isset( $all_items[ $page ] ) && count( $args ) === 1 ) {
+                    $action['label'] = $all_items[ $page ]['label'];
                 }
                 // Tabs can have stricter capabilities than their menu container.
                 if ( isset( $all_items[ $page ] ) && count( $args ) === 1 && $all_items[ $page ]['capability'] !== 'read' ) {
@@ -873,13 +920,20 @@ class Olama_Dashboard_Admin {
                     continue;
                 }
                 $actions[] = [
-                    'id' => $card['id'] . '.menu.' . sanitize_key( $slug ),
-                    'label' => $item['label'], 'capability' => $item['capability'],
+                    'id' => $aliases[ $slug ]['id'] ?? $card['id'] . '.menu.' . sanitize_key( $slug ),
+                    'label' => $item['label'], 'capability' => $item['capability'] === 'read' ? ( $aliases[ $slug ]['capability'] ?? 'read' ) : $item['capability'],
                     'url' => admin_url( 'admin.php?page=' . $slug ),
                     'icon' => $card['icon'], 'color' => $card['accent'],
                 ];
             }
+            $order = array_flip( array_keys( $items ) );
+            $rank = static function ( $action ) use ( $order ) {
+                parse_str( (string) wp_parse_url( $action['url'], PHP_URL_QUERY ), $args );
+                return $order[ $args['page'] ?? '' ] ?? PHP_INT_MAX;
+            };
+            usort( $actions, static fn( $a, $b ) => $rank( $a ) <=> $rank( $b ) );
             $card['submenus'] = $actions;
+            if ( ! isset( $parents[ $parent ] ) && ! $actions ) $card['active'] = false;
             if ( ! isset( $parents[ $parent ] ) && ! empty( $actions ) ) {
                 $card['primary_url'] = $actions[0]['url'];
                 $card['capability'] = $actions[0]['capability'];
@@ -891,10 +945,10 @@ class Olama_Dashboard_Admin {
                 continue;
             }
             $actions = [];
-            foreach ( [ $slug => $item ] + $item['submenus'] as $page => $sub ) {
+            foreach ( ( $item['submenus'] ?: [ $slug => $item ] ) as $page => $sub ) {
                 $actions[] = [
-                    'id' => $slug . '.menu.' . sanitize_key( $page ),
-                    'label' => $sub['label'], 'capability' => $sub['capability'],
+                    'id' => $aliases[ $page ]['id'] ?? $slug . '.menu.' . sanitize_key( $page ),
+                    'label' => $sub['label'], 'capability' => $sub['capability'] === 'read' ? ( $aliases[ $page ]['capability'] ?? 'read' ) : $sub['capability'],
                     'url' => admin_url( 'admin.php?page=' . $page ),
                     'icon' => $item['icon'], 'color' => '#1a56db',
                 ];
@@ -902,7 +956,7 @@ class Olama_Dashboard_Admin {
             $cards[] = [
                 'id' => $slug, 'label' => $item['label'], 'description' => '',
                 'icon' => $item['icon'], 'accent' => '#1a56db', 'accent_rgb' => '26,86,219',
-                'active' => true, 'capability' => $item['capability'],
+                'active' => true, 'capability' => $item['capability'] === 'read' ? ( $aliases[ $slug ]['capability'] ?? 'read' ) : $item['capability'],
                 'primary_url' => admin_url( 'admin.php?page=' . $slug ), 'submenus' => $actions,
             ];
         }
@@ -921,6 +975,7 @@ class Olama_Dashboard_Admin {
      */
     public function get_action_by_id( $action_id ) {
         if ( 'profile.my_profile' === $action_id ) {
+            if ( ! apply_filters( 'olama_dashboard_allow_profile', true ) ) return null;
             return [
                 'id'         => 'profile.my_profile',
                 'label'      => __( 'My Profile', 'olama-dashboard' ),
