@@ -11,7 +11,7 @@ function admin_url($path) { return 'https://example.test/wp-admin/' . $path; }
 function get_option($key, $default = false) { global $options; return $options[$key] ?? $default; }
 function update_option($key, $value, $autoload = false) { global $options; $options[$key] = $value; }
 function delete_option($key) { global $options; unset($options[$key]); }
-function current_user_can($capability) { global $administrator; return $administrator; }
+function current_user_can($capability) { global $administrator, $grants; return $administrator || in_array($capability, $grants ?? [], true); }
 function wp_strip_all_tags($value) { return strip_tags($value); }
 function wp_parse_url($url, $component) { return parse_url($url, $component); }
 function sanitize_key($value) { return preg_replace('/[^a-z0-9_-]/', '', strtolower($value)); }
@@ -56,7 +56,32 @@ check($hub->get_action_by_id('oracle.manual')['label'] === 'Synchronization', 'U
 check(array_column($cards['olama-oracle-sync']['submenus'],'label') === ['Overview','Synchronization','New Action'], 'Respect registered order.');
 check($cards['olama-employees']['submenus'][0]['id'] === 'school.follow_up', 'Move existing pins with their destination.');
 check(!in_array('school.follow_up',array_column($cards['olama-school']['submenus'],'id'),true),'Avoid duplicate staff shortcut.');
+function olama_dashboard_can_access() { return current_user_can('olama_hub_access'); }
 $administrator = false;
+$examScreens = [
+    'olama-exam-preview'=>'olama_manage_question_bank',
+    'olama-exam-student-preview'=>'olama_manage_question_bank',
+    'olama-exam-direct'=>'olama_create_exams',
+    'olama-exam-create-quiz'=>'olama_create_exams',
+    'olama-exam-grade-essays'=>'olama_grade_exams',
+    'olama-exam-results'=>'olama_view_exam_results',
+];
+foreach ($examScreens as $page=>$cap) {
+    $grants = ['olama_hub_access', $cap];
+    check(!$hub->permits_page(false,$page), 'No registration: '.$page);
+    $_registered_pages['admin_page_'.$page] = true;
+    $hub->capture_plugin_menus();
+    check($hub->permits_page(false,$page), 'Allowed: '.$page);
+    $grants = ['olama_hub_access'];
+    check(!$hub->permits_page(false,$page), 'Missing grant: '.$page);
+    $grants = [$cap];
+    check(!$hub->permits_page(false,$page), 'Missing Hub access: '.$page);
+}
+$grants = array_merge(['olama_hub_access'],array_values($examScreens));
+$_registered_pages['admin_page_olama-exam-unrelated'] = true;
+$hub->capture_plugin_menus();
+check(!$hub->permits_page(false,'olama-exam-unrelated'), 'No wildcard access to hidden pages.');
+$grants = [];
 $hub->capture_plugin_menus();
 check(!empty($options['olama_dashboard_menu_snapshot']['parents']), 'Staff menus must not replace the complete snapshot.');
 $hub->mark_registry_refresh_pending();

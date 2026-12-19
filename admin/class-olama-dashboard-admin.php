@@ -837,6 +837,21 @@ class Olama_Dashboard_Admin {
     // Authorize only destinations from this user's actual menu and Hub registry.
     public function permits_page( $allowed, $page ) {
         if ( ! $this->request_menu || ! olama_dashboard_can_access() ) return false;
+        // Exam Engine registers these child screens with a null menu parent.
+        // They are reached from School Exams, never displayed as standalone cards.
+        $exam_screens = [
+            'olama-exam-preview'         => 'olama_manage_question_bank',
+            'olama-exam-student-preview' => 'olama_manage_question_bank',
+            'olama-exam-direct'          => 'olama_create_exams',
+            'olama-exam-create-quiz'     => 'olama_create_exams',
+            'olama-exam-grade-essays'    => 'olama_grade_exams',
+            'olama-exam-results'         => 'olama_view_exam_results',
+        ];
+        if ( isset( $exam_screens[ $page ] ) ) {
+            return in_array( 'admin_page_' . $page, $this->request_menu['pages'], true )
+                && current_user_can( $exam_screens[ $page ] );
+        }
+
         $generic = false;
         foreach ( $this->build_registry() as $card ) {
             if ( empty( $card['active'] ) ) continue;
