@@ -55,7 +55,7 @@ class Olama_Dashboard_Admin {
             'olama-dashboard',
             __( 'Refresh Olama Hub', 'olama-dashboard' ),
             __( 'Refresh', 'olama-dashboard' ),
-            'manage_options',
+            class_exists('Olama_Users_Navigation') ? 'olama_page_dashboard_refresh' : 'manage_options',
             'olama-dashboard-refresh',
             [ $this, 'render_registry_refresh_page' ]
         );
@@ -185,10 +185,10 @@ class Olama_Dashboard_Admin {
     }
 
     /**
-     * Render the administrator-only registry refresh screen.
+     * Render the registry refresh screen.
      */
     public function render_registry_refresh_page() {
-        if ( ! current_user_can( 'manage_options' ) ) {
+        if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'olama_page_dashboard_refresh' ) ) {
             wp_die( esc_html__( 'You do not have permission to refresh Olama Hub.', 'olama-dashboard' ), '', [ 'response' => 403 ] );
         }
 
@@ -274,7 +274,7 @@ class Olama_Dashboard_Admin {
     }
 
     public function handle_registry_refresh() {
-        if ( ! current_user_can( 'manage_options' ) ) {
+        if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'olama_page_dashboard_refresh' ) ) {
             wp_die( esc_html__( 'You do not have permission to refresh Olama Hub.', 'olama-dashboard' ), '', [ 'response' => 403 ] );
         }
         check_admin_referer( 'olama_dashboard_refresh_registry' );
@@ -535,6 +535,12 @@ class Olama_Dashboard_Admin {
         }
         $declared = Olama_Users_Registry::capabilities();
         foreach ( $this->build_registry() as $card ) {
+            // Explicit modules own these routes. A cached admin menu may use a
+            // different capability for its landing page than for the plugin.
+            if (class_exists('Olama_Users_Navigation') && in_array($card['id'] ?? '', array(
+                'olama-core','olama-student-gateway','olama-emis','olama-login',
+                'olama-messages','olama-oracle-sync','olama-tools','olama-pdf-tools',
+            ), true)) continue;
             $capability = isset( $card['capability'] ) ? sanitize_key( $card['capability'] ) : '';
             if (
                 empty( $card['id'] ) ||
@@ -823,7 +829,8 @@ class Olama_Dashboard_Admin {
             ];
             foreach ( (array) ( $submenu[ $slug ] ?? [] ) as $sub ) {
                 $snapshot['parents'][ $slug ]['submenus'][ $sub[2] ] = [
-                    'label' => wp_strip_all_tags( $sub[0] ), 'capability' => $sub[1],
+                    'label' => wp_strip_all_tags( $sub[0] ),
+                    'capability' => class_exists('Olama_Users_Navigation') ? (Olama_Users_Navigation::gate($sub[2]) ?: $sub[1]) : $sub[1],
                 ];
             }
         }
@@ -837,6 +844,10 @@ class Olama_Dashboard_Admin {
     // Authorize only destinations from this user's actual menu and Hub registry.
     public function permits_page( $allowed, $page ) {
         if ( ! $this->request_menu || ! olama_dashboard_can_access() ) return false;
+        if (class_exists('Olama_Users_Navigation')) {
+            $gate = Olama_Users_Navigation::gate($page);
+            if ($gate && !current_user_can($gate)) return false;
+        }
         // Exam Engine registers these child screens with a null menu parent.
         // They are reached from School Exams, never displayed as standalone cards.
         $exam_screens = [
@@ -974,6 +985,27 @@ class Olama_Dashboard_Admin {
                 'active' => true, 'capability' => $item['capability'] === 'read' ? ( $aliases[ $slug ]['capability'] ?? 'read' ) : $item['capability'],
                 'primary_url' => admin_url( 'admin.php?page=' . $slug ), 'submenus' => $actions,
             ];
+        }
+        if (class_exists('Olama_Users_Navigation') && $this->request_menu) {
+            foreach ($cards as &$card) {
+                $card['submenus'] = array_values(array_filter($card['submenus'], static function ($link) {
+                    parse_str((string) wp_parse_url($link['url'], PHP_URL_QUERY), $query);
+                    $gate = Olama_Users_Navigation::gate($query['page'] ?? '');
+                    return !$gate || current_user_can($gate);
+                }));
+                parse_str((string) wp_parse_url($card['primary_url'], PHP_URL_QUERY), $query);
+                $gate = Olama_Users_Navigation::gate($query['page'] ?? '');
+                if (!$gate || current_user_can($gate)) continue;
+                $card['active'] = false;
+                foreach ($card['submenus'] as $link) {
+                    if (current_user_can($link['capability'])) {
+                        $card['primary_url'] = $link['url'];
+                        $card['active'] = true;
+                        break;
+                    }
+                }
+            }
+            unset($card);
         }
         return $cards;
     }
