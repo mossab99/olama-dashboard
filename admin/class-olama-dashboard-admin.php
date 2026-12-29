@@ -10,7 +10,10 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+require_once __DIR__ . '/employee-portal.php';
+
 class Olama_Dashboard_Admin {
+    use Olama_Employee_Portal;
 
     private $request_menu;
 
@@ -25,6 +28,7 @@ class Olama_Dashboard_Admin {
         // Capture late registrations before changing the staff sidebar.
         add_action( 'admin_menu',             [ $this, 'simplify_sidebar' ], PHP_INT_MAX );
         add_action( 'admin_enqueue_scripts',  [ $this, 'enqueue_assets'   ] );
+        add_action('admin_footer', [$this,'announce_portal_revision']);
         add_action( 'admin_init',             [ $this, 'maybe_redirect'   ] );
         add_action( 'admin_init',             [ $this, 'maybe_refresh_pending_registry' ], 100 );
         add_action( 'admin_post_olama_dashboard_refresh_registry', [ $this, 'handle_registry_refresh' ] );
@@ -41,7 +45,7 @@ class Olama_Dashboard_Admin {
     // ── Menu ─────────────────────────────────────────────────────────────────
 
     public function register_menu() {
-        add_menu_page(
+        $hook = add_menu_page(
             __( 'School Management System', 'olama-dashboard' ),
             __( 'School Management System', 'olama-dashboard' ),
             'olama_hub_access',
@@ -50,6 +54,8 @@ class Olama_Dashboard_Admin {
             'dashicons-layout',
             2                                // position 2: just below WP Dashboard
         );
+
+        add_action('load-' . $hook, [$this, 'load_portal']);
 
         add_submenu_page(
             'olama-dashboard',
@@ -62,6 +68,22 @@ class Olama_Dashboard_Admin {
     }
 
     // ── Assets ────────────────────────────────────────────────────────────────
+
+    public function announce_portal_revision() {
+        if (!olama_dashboard_can_access()) return;
+        $revision = get_option('olama_portal_revision', '');
+        ?>
+        <script>
+        (() => {
+            const publish = revision => {
+                try { localStorage.setItem('olama-revision', revision); } catch {}
+            };
+            publish(<?php echo wp_json_encode((string)$revision, JSON_HEX_TAG); ?>);
+            if (window.jQuery) jQuery(document).on('wp-plugin-update-success wp-plugin-install-success wp-plugin-delete-success', () => publish(Date.now()));
+        })();
+        </script>
+        <?php
+    }
 
     public function enqueue_assets( $hook ) {
         if ( strpos( $hook, 'olama-dashboard' ) === false ) {
@@ -307,13 +329,14 @@ class Olama_Dashboard_Admin {
      */
     public function watch_role_capability_updates( $option, $old_value, $value ) {
         global $wpdb;
-        if ( $option !== $wpdb->prefix . 'user_roles' || $old_value === $value ) {
+        if ( !in_array($option, [$wpdb->prefix . 'user_roles','olama_school_settings','WPLANG'],true) || $old_value === $value ) {
             return;
         }
         $this->mark_registry_refresh_pending();
     }
 
     public function mark_registry_refresh_pending() {
+        update_option('olama_portal_revision', (string) microtime(true), false);
         delete_option( 'olama_dashboard_menu_snapshot' );
         update_option( 'olama_dashboard_registry_refresh_pending', 1, false );
     }
@@ -322,8 +345,9 @@ class Olama_Dashboard_Admin {
         if ( ! get_option( 'olama_dashboard_registry_refresh_pending', false ) ) {
             return;
         }
-        delete_option( 'olama_dashboard_registry_refresh_pending' );
-        $this->refresh_modules_and_actions( 'plugin_update' );
+        if (!$this->request_menu || !current_user_can('manage_options')) return;
+        $result = $this->refresh_modules_and_actions('plugin_update');
+        if (!is_wp_error($result)) delete_option('olama_dashboard_registry_refresh_pending');
     }
 
     // ── Optional redirect ─────────────────────────────────────────────────────
@@ -807,7 +831,19 @@ class Olama_Dashboard_Admin {
             ] ),
         ];
 
-        return $this->sync_plugin_menus( apply_filters( 'olama_dashboard_cards', $cards ) );
+        $cards = $this->sync_plugin_menus(apply_filters('olama_dashboard_cards', $cards));
+        if (!function_exists('olama_erp_text')) return $cards;
+        $lang = olama_erp_language();
+        foreach ($cards as &$card) {
+            $card['label'] = $card['labels'][$lang] ?? olama_erp_text('modules', $card['id'], $card['label']);
+            foreach ($card['submenus'] as &$item) {
+                $item['label'] = $item['labels'][$lang] ?? olama_erp_text('actions', $item['id'],
+                    olama_erp_text('labels', $item['label'], $item['label']));
+            }
+            unset($item);
+        }
+        unset($card);
+        return $cards;
     }
 
     /** Save the complete administrator menu before the staff sidebar is simplified.
@@ -816,7 +852,9 @@ class Olama_Dashboard_Admin {
      */
     public function capture_plugin_menus() {
         global $menu, $submenu, $_registered_pages;
-        $snapshot = [ 'parents' => [], 'pages' => [], 'plugins' => get_option( 'active_plugins', [] ) ];
+        $snapshot = [ 'parents' => [], 'pages' => [], 'plugins' => get_option( 'active_plugins', [] ),
+            'language'=>function_exists('olama_erp_language') ? olama_erp_language() : '',
+            'versions'=>$this->plugin_versions() ];
         foreach ( (array) $menu as $item ) {
             $slug = $item[2] ?? '';
             if ( $slug === 'olama-dashboard' || ! preg_match( '/^(olama-|academy-media-library$)/', $slug ) ) {
@@ -883,8 +921,24 @@ class Olama_Dashboard_Admin {
         return $generic;
     }
 
+    private function plugin_versions() {
+        static $versions;
+        if (!isset($versions)) {
+            $versions = [];
+            if (!defined('WP_PLUGIN_DIR')) return [];
+            foreach ((array)get_option('active_plugins',[]) as $file) {
+                if (strpos($file,'olama-') !== 0 || !is_readable(WP_PLUGIN_DIR.'/'.$file)) continue;
+                $metadata = get_file_data(WP_PLUGIN_DIR.'/'.$file,['version'=>'Version']);
+                $versions[$file] = $metadata['version'];
+            }
+        }
+        return $versions;
+    }
+
     private function sync_plugin_menus( $cards ) {
         $snapshot = $this->request_menu ?? get_option( 'olama_dashboard_menu_snapshot', [] );
+        if (!$this->request_menu && (($snapshot['versions'] ?? []) !== $this->plugin_versions()
+            || (function_exists('olama_erp_language') && ($snapshot['language'] ?? '') !== olama_erp_language()))) return $cards;
         if ( ! isset( $snapshot['parents'] ) || ( $snapshot['plugins'] ?? [] ) !== get_option( 'active_plugins', [] ) ) {
             return $cards;
         }
@@ -1053,7 +1107,7 @@ class Olama_Dashboard_Admin {
     /**
      * Resolves role-based default quick actions.
      */
-    public function get_default_quick_actions( $user ) {
+    public function get_default_quick_actions( $user, $available = null ) {
         $roles = (array) $user->roles;
         $role  = ! empty( $roles ) ? reset( $roles ) : '';
 
@@ -1070,6 +1124,7 @@ class Olama_Dashboard_Admin {
             $presets = [ 'school.weekly_plans', 'media.library', 'profile.my_profile' ];
         }
 
+        if (is_array($available)) return array_values(array_intersect($presets, $available));
         $defaults = [];
         foreach ( $presets as $action_id ) {
             $action_data = $this->get_action_by_id( $action_id );

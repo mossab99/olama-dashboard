@@ -153,7 +153,7 @@ $hub_nonce = wp_create_nonce( 'olama_hub_nonce' );
 <?php echo wp_json_encode( [
     'nonce'   => $hub_nonce,
     'ajaxUrl' => admin_url( 'admin-ajax.php' ),
-    'isRtl'   => (bool) is_rtl(),
+    'isRtl'   => function_exists('olama_erp_rtl') ? olama_erp_rtl() : is_rtl(),
     'cards'   => $cards_for_js,
     'pinned'  => $initial_pinned,
     'i18n'    => [

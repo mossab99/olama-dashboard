@@ -14,17 +14,10 @@ class Olama_Attendance_Monitor {
         return $result;
     }
 
-    private function label($english, $arabic) { return is_rtl() ? $arabic : $english; }
+    private function label($english, $arabic) { return (function_exists('olama_erp_rtl') ? olama_erp_rtl() : is_rtl()) ? $arabic : $english; }
 
-    public function render() {
-        if (!class_exists('Olama_School_Academic') || !class_exists('Olama_Student_Evaluation_DB')) {
-            echo '<div class="wrap"><p>' . esc_html($this->label('Activate Olama School and Student Evaluation to use Monitor.', 'يرجى تفعيل المدرسة وتقييم الطلاب لاستخدام المتابعة.')) . '</p></div>';
-            return;
-        }
+    public static function overview($date, $grade = 0) {
         global $wpdb;
-        $date = isset($_GET['monitor_date']) ? Olama_School_Helpers::sanitize_date(wp_unslash($_GET['monitor_date'])) : '';
-        $date = $date ?: current_time('Y-m-d');
-        $grade = absint($_GET['monitor_grade'] ?? 0);
         $year = null; $semester = null;
         foreach (Olama_School_Academic::get_years() as $candidate) {
             if ($date >= $candidate->start_date && $date <= $candidate->end_date) { $year = $candidate; break; }
@@ -56,19 +49,6 @@ class Olama_Attendance_Monitor {
             foreach ($wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->prefix}olama_attendance WHERE academic_year_id = %d AND attendance_date = %s", $year->id, $date)) as $record) { $records[$record->student_uid] = $record; }
             foreach ($wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->prefix}olama_attendance_sheets WHERE academic_year_id = %d AND attendance_date = %s AND status = 'completed'", $year->id, $date)) as $sheet) { $completed[$sheet->section_id] = $sheet; }
         }
-        if ($semester) {
-            $type = Olama_School_Schedule::is_ramadan($date) ? 'ramadan' : 'normal';
-            $slots = $wpdb->get_results($wpdb->prepare(
-                "SELECT sch.section_id, sub.subject_name, ta.teacher_id, u.display_name
-                 FROM {$wpdb->prefix}olama_schedule sch
-                 LEFT JOIN {$wpdb->prefix}olama_subjects sub ON sub.id = sch.subject_id
-                 LEFT JOIN {$wpdb->prefix}olama_teacher_assignments ta ON ta.section_id = sch.section_id AND ta.subject_id = sch.subject_id AND ta.academic_year_id = %d
-                 LEFT JOIN {$wpdb->users} u ON u.ID = ta.teacher_id
-                 WHERE sch.semester_id = %d AND sch.day_name = %s AND sch.schedule_type = %s AND sch.period_number = 1",
-                $year->id, $semester->id, $day, $type
-            ));
-            foreach ($slots as $slot) { $first[$slot->section_id][] = $slot; }
-        }
         $totals = ['present' => 0, 'absent' => 0, 'awaiting' => 0];
         $pending = []; $heat = []; $taken = 0; $expected = 0;
         foreach ($by_section as $id => $roster) {
@@ -85,6 +65,34 @@ class Olama_Attendance_Monitor {
         $deadline = get_option('olama_monitor_attendance_deadline', '09:00');
         $deadline = preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $deadline) ? $deadline : '09:00';
         $overdue = $date < current_time('Y-m-d') || ($date === current_time('Y-m-d') && current_time('H:i') >= $deadline);
+        return compact('year','semester','sections','grades','section_map','students','by_section',
+            'records','completed','first','day','school_day','totals','pending','heat','taken',
+            'expected','deadline','overdue');
+    }
+
+    public function render() {
+        if (!class_exists('Olama_School_Academic') || !class_exists('Olama_Student_Evaluation_DB')) {
+            echo '<div class="wrap"><p>' . esc_html($this->label('Activate Olama School and Student Evaluation to use Monitor.', 'يرجى تفعيل المدرسة وتقييم الطلاب لاستخدام المتابعة.')) . '</p></div>';
+            return;
+        }
+        global $wpdb;
+        $date = isset($_GET['monitor_date']) ? Olama_School_Helpers::sanitize_date(wp_unslash($_GET['monitor_date'])) : '';
+        $date = $date ?: current_time('Y-m-d');
+        $grade = absint($_GET['monitor_grade'] ?? 0);
+        extract(self::overview($date, $grade), EXTR_SKIP);
+        if ($semester) {
+            $type = Olama_School_Schedule::is_ramadan($date) ? 'ramadan' : 'normal';
+            $slots = $wpdb->get_results($wpdb->prepare(
+                "SELECT sch.section_id, sub.subject_name, ta.teacher_id, u.display_name
+                 FROM {$wpdb->prefix}olama_schedule sch
+                 LEFT JOIN {$wpdb->prefix}olama_subjects sub ON sub.id = sch.subject_id
+                 LEFT JOIN {$wpdb->prefix}olama_teacher_assignments ta ON ta.section_id = sch.section_id AND ta.subject_id = sch.subject_id AND ta.academic_year_id = %d
+                 LEFT JOIN {$wpdb->users} u ON u.ID = ta.teacher_id
+                 WHERE sch.semester_id = %d AND sch.day_name = %s AND sch.schedule_type = %s AND sch.period_number = 1",
+                $year->id, $semester->id, $day, $type
+            ));
+            foreach ($slots as $slot) { $first[$slot->section_id][] = $slot; }
+        }
         wp_enqueue_style('olama-monitor', OLAMA_DASH_URL . 'assets/css/monitor.css', [], (string) filemtime(OLAMA_DASH_PATH . 'assets/css/monitor.css'));
         wp_print_styles('olama-monitor');
         include OLAMA_DASH_PATH . 'admin/views/monitor.php';

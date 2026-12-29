@@ -1,5 +1,5 @@
 <?php if (!defined('ABSPATH')) { exit; } ?>
-<div class="wrap om-monitor" dir="<?php echo is_rtl() ? 'rtl' : 'ltr'; ?>">
+<div class="wrap om-monitor" dir="<?php echo (function_exists('olama_erp_rtl') ? olama_erp_rtl() : is_rtl()) ? 'rtl' : 'ltr'; ?>">
     <header class="om-hero"><div>
     <span class="om-eyebrow"><?php echo esc_html($this->label('DAILY OPERATIONS', 'المتابعة اليومية')); ?></span>
     <h1><?php echo esc_html($this->label('Attendance Monitor', 'متابعة الحضور والغياب')); ?></h1>
